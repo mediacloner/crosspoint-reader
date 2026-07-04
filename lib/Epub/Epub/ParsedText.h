@@ -64,6 +64,10 @@ class ParsedText {
   BlockStyle& getBlockStyle() { return blockStyle; }
   size_t size() const { return words.size(); }
   bool isEmpty() const { return words.empty(); }
+  // Lays the block out into lines, invoking processLine per visual line, then CONSUMES (erases)
+  // the emitted words to free memory. NOTE: also mutates the word vectors when hyphenation splits
+  // a word, so it is NOT safely re-runnable on the same instance — measure on a copy if you need
+  // the block again afterwards (see ChapterHtmlSlimParser::flushKeepGroup).
   void layoutAndExtractLines(const GfxRenderer& renderer, int fontId, uint16_t viewportWidth,
                              const std::function<void(std::shared_ptr<TextBlock>)>& processLine,
                              bool includeLastLine = true);

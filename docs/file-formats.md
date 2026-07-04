@@ -90,16 +90,19 @@ if (parsedSize != fileSize) {
 
 ## `section.bin`
 
-### Version 28
+### Version 29
 
 Each file in `sections/*.bin` stores one laid-out spine section. The header is
 also the cache-busting key: if any layout-affecting setting differs from the
 current reader settings, the section is discarded and rebuilt.
 
-Version 28 includes:
+Version 29 includes:
 
 - cache-busting fields for paragraph alignment, hyphenation, embedded CSS,
-  image rendering mode, and Focus Reading
+  image rendering mode, Focus Reading, and Bilingual (Tandem) mode
+- Bilingual (Tandem) mode changes pagination (keep-together pairs) and the
+  serialized word style bits (dimmed translated run), so it participates in the
+  cache key
 - page offset LUT
 - anchor-to-page map for fragment and footnote navigation
 - paragraph and list-item LUTs used by KOReader sync page refinement
@@ -271,6 +274,7 @@ struct SectionBin {
     bool embeddedStyle;
     u8 imageRendering;
     bool focusReadingEnabled;
+    bool bilingualMode;
 
     u16 pageCount;
     u32 pageLutOffset;

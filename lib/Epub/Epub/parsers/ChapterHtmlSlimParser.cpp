@@ -40,6 +40,25 @@ constexpr const char* SKIP_TAGS[] = {"head"};
 
 bool isWhitespace(const char c) { return c == ' ' || c == '\r' || c == '\n' || c == '\t'; }
 
+// True if `token` appears as a whole, whitespace-delimited class name within `classAttr`.
+// e.g. classHasToken("tandem-es es-tandem", "es-tandem") == true, but a substring like
+// "xes-tandem" does not match.
+bool classHasToken(const std::string& classAttr, const char* token) {
+  const size_t tokenLen = strlen(token);
+  if (tokenLen == 0) return false;
+  const size_t n = classAttr.size();
+  size_t i = 0;
+  while (i < n) {
+    while (i < n && isWhitespace(classAttr[i])) i++;
+    const size_t start = i;
+    while (i < n && !isWhitespace(classAttr[i])) i++;
+    if (i - start == tokenLen && classAttr.compare(start, tokenLen, token) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool matches(const char* tag_name, const char* const* possible_tags, size_t count) {
   for (size_t i = 0; i < count; i++) {
     if (strcmp(tag_name, possible_tags[i]) == 0) {
@@ -219,6 +238,10 @@ void ChapterHtmlSlimParser::flushPartWordBuffer() {
   } else if (effectiveSub) {
     fontStyle = static_cast<EpdFontFamily::Style>(fontStyle | EpdFontFamily::SUB);
   }
+  // Bilingual mode: dim (grey) the translated run marked with the "es-tandem" class.
+  if (dimUntilDepth < depth) {
+    fontStyle = static_cast<EpdFontFamily::Style>(fontStyle | EpdFontFamily::DIM);
+  }
 
   // flush the buffer
   partWordBuffer[partWordBufferIndex] = '\0';
@@ -245,7 +268,15 @@ void ChapterHtmlSlimParser::startNewTextBlock(const BlockStyle& blockStyle) {
       return;
     }
 
-    makePages();
+    if (inKeepGroup && depth > keepGroupDepth) {
+      // Inside a keep-together pair (strictly nested below the wrapper): defer pagination — buffer
+      // the finished block so the whole group can be measured and kept on one page by
+      // flushKeepGroup() when the wrapper closes. The wrapper's own block-flush runs at
+      // depth == keepGroupDepth and paginates any pre-group content normally.
+      keepGroupBlocks.push_back(std::move(currentTextBlock));
+    } else {
+      makePages();
+    }
   }
   // If the pending anchor is a TOC chapter boundary, force a page break after the previous
   // block is flushed so the chapter starts on a fresh page.
@@ -408,6 +439,23 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
     self->skipUntilDepth = self->depth;
     self->depth += 1;
     return;
+  }
+
+  // Bilingual reading aids (only when the mode is enabled, and only on visible elements):
+  //  - a block-level wrapper carrying the "keeptogether" class marks an EN/ES pair that must not
+  //    be split across a page boundary. Its finished child blocks are buffered and measured as a
+  //    unit (see startNewTextBlock / flushKeepGroup), leaving blank space rather than splitting.
+  //  - any element carrying the "es-tandem" class marks the translated run to be dimmed (grey).
+  if (self->bilingualMode && !classAttr.empty()) {
+    if (!self->inKeepGroup && isHeaderOrBlock(name) && classHasToken(classAttr, "keeptogether")) {
+      self->inKeepGroup = true;
+      self->keepGroupDepth = self->depth;
+      self->keepGroupBlocks.clear();
+      self->keepGroupBlocks.reserve(4);
+    }
+    if (classHasToken(classAttr, "es-tandem")) {
+      self->dimUntilDepth = std::min(self->dimUntilDepth, self->depth);
+    }
   }
 
   // Special handling for tables/cells: flatten into per-cell paragraphs with a prefixed header.
@@ -1131,7 +1179,10 @@ void XMLCALL ChapterHtmlSlimParser::characterData(void* userData, const XML_Char
   // There should be enough here to build out 1-2 full pages and doing this will free up a lot of
   // memory.
   // Spotted when reading Intermezzo, there are some really long text blocks in there.
-  if (self->currentTextBlock->size() > 750) {
+  // Skipped while buffering a keep-together group: this valve paginates directly to the page,
+  // which would split the group and defeat flushKeepGroup's whole-group measurement. Keep-together
+  // groups are bounded bilingual pairs, so the memory relief is unnecessary there.
+  if (self->currentTextBlock->size() > 750 && !self->inKeepGroup) {
     LOG_DBG("EHP", "Text block too long, splitting into multiple pages");
     const int horizontalInset = self->currentTextBlock->getBlockStyle().totalHorizontalInset();
     const uint16_t effectiveWidth = (horizontalInset < self->viewportWidth)
@@ -1169,8 +1220,13 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
       !self->inlineStyleStack.empty() && self->inlineStyleStack.back().depth == self->depth - 1;
   const bool willClearBold = self->boldUntilDepth == self->depth - 1;
   const bool willClearItalic = self->italicUntilDepth == self->depth - 1;
+  // Leaving the dimmed (es-tandem) run: must flush the buffered word now, while DIM is still
+  // active, otherwise the last word of the run (no trailing space, e.g. "marcharse.") stays
+  // buffered until the enclosing block closes — after dimUntilDepth has been reset — and renders
+  // black instead of grey.
+  const bool willClearDim = self->dimUntilDepth == self->depth - 1;
 
-  const bool styleWillChange = willPopStyleStack || willClearBold || willClearItalic;
+  const bool styleWillChange = willPopStyleStack || willClearBold || willClearItalic || willClearDim;
   const bool headerOrBlockTag = isHeaderOrBlock(name);
   const bool tableStructuralTag = isTableStructuralTag(name);
 
@@ -1249,6 +1305,11 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
     self->italicUntilDepth = INT_MAX;
   }
 
+  // Leaving a dimmed (translated) run
+  if (self->dimUntilDepth == self->depth) {
+    self->dimUntilDepth = INT_MAX;
+  }
+
   // Pop from inline style stack if we pushed an entry at this depth
   // This handles all inline elements: b, i, u, span, etc.
   if (!self->inlineStyleStack.empty() && self->inlineStyleStack.back().depth == self->depth) {
@@ -1272,6 +1333,12 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
       }
       self->blockStyleStack.pop_back();
     }
+  }
+
+  // Closing the wrapper of a keep-together (bilingual) pair: emit the whole buffered group now,
+  // breaking to a fresh page first if it would not fit the remaining space on the current page.
+  if (self->bilingualMode && self->inKeepGroup && self->depth == self->keepGroupDepth) {
+    self->flushKeepGroup();
   }
 }
 
@@ -1357,7 +1424,13 @@ bool ChapterHtmlSlimParser::parseAndBuildPages() {
 
   // Process last page if there is still text
   if (currentTextBlock) {
-    makePages();
+    // Emit any dangling keep-together group (e.g. unclosed wrapper at EOF) as a unit;
+    // otherwise paginate the final block normally.
+    if (inKeepGroup || !keepGroupBlocks.empty()) {
+      flushKeepGroup();
+    } else {
+      makePages();
+    }
     if (!pendingAnchorId.empty()) {
       anchorData.push_back({std::move(pendingAnchorId), static_cast<uint16_t>(completedPageCount)});
       pendingAnchorId.clear();
@@ -1454,4 +1527,83 @@ void ChapterHtmlSlimParser::makePages() {
   if (extraParagraphSpacing) {
     currentPageNextY += lineHeight / 2;
   }
+}
+
+// Emit a buffered keep-together group (a bilingual EN/ES pair). The whole group is measured
+// first; if it fits on a page but not in the space left on the current one, the current page is
+// completed early — leaving blank space at the bottom — so the pair is never split across a page
+// boundary. A group taller than a full page falls back to normal per-line pagination.
+void ChapterHtmlSlimParser::flushKeepGroup() {
+  // Move the final in-flight block of the group into the buffer.
+  if (currentTextBlock && !currentTextBlock->isEmpty()) {
+    keepGroupBlocks.push_back(std::move(currentTextBlock));
+  }
+  inKeepGroup = false;
+  keepGroupDepth = -1;
+
+  const int lineHeight = renderer.getLineHeight(fontId) * lineCompression;
+
+  if (!keepGroupBlocks.empty()) {
+    // 1) Measure the group's total height (dry run: count laid-out lines + block spacing).
+    int32_t groupHeight = 0;
+    for (auto& block : keepGroupBlocks) {
+      const BlockStyle& blockStyle = block->getBlockStyle();
+      if (blockStyle.marginTop > 0) groupHeight += blockStyle.marginTop;
+      if (blockStyle.paddingTop > 0) groupHeight += blockStyle.paddingTop;
+      const int horizontalInset = blockStyle.totalHorizontalInset();
+      const uint16_t effectiveWidth = (horizontalInset < viewportWidth)
+                                          ? static_cast<uint16_t>(viewportWidth - horizontalInset)
+                                          : viewportWidth;
+      int lineCount = 0;
+      // Measure line count on a throwaway COPY: layoutAndExtractLines is destructive — it erases
+      // the emitted words AND mutates the word vectors when hyphenation splits a word. Running it
+      // on the real block would corrupt the emit pass below (blank/garbled text). The copy is a
+      // short bilingual chunk, freed at end of scope. Produces the same line count as the emit.
+      ParsedText probe = *block;
+      probe.layoutAndExtractLines(renderer, fontId, effectiveWidth,
+                                  [&lineCount](const std::shared_ptr<TextBlock>&) { lineCount++; });
+      groupHeight += lineCount * lineHeight;
+      if (blockStyle.marginBottom > 0) groupHeight += blockStyle.marginBottom;
+      if (blockStyle.paddingBottom > 0) groupHeight += blockStyle.paddingBottom;
+      if (extraParagraphSpacing) groupHeight += lineHeight / 2;
+    }
+
+    // 2) Ensure a page, then break early (leaving blank space) if the whole group fits a fresh
+    //    page but not the remaining space on the current one. (Matches makePages()/addLineToPage()
+    //    page allocation.)
+    if (!currentPage) {
+      currentPage.reset(new Page());
+      currentPageNextY = 0;
+    }
+    if (!currentPage->elements.empty() && groupHeight <= viewportHeight &&
+        currentPageNextY + groupHeight > viewportHeight) {
+      completePageFn(std::move(currentPage), xpathParagraphIndex, xpathListItemIndex);
+      completedPageCount++;
+      currentPage.reset(new Page());
+      currentPageNextY = 0;
+    }
+
+    // 3) Emit each block through the normal makePages() path. Because the page was pre-broken to
+    //    fit the whole group, no mid-group page break occurs (a group taller than a page splits
+    //    normally as a fallback).
+    //    Known limitation: footnote word indices are per-block (reset by startNewTextBlock), so an
+    //    internal-link footnote in the SECOND+ block of a group may be attributed to the group's
+    //    first page. Harmless in the common case (the whole group is on one page anyway); only the
+    //    rare taller-than-a-page fallback split can send such a footnote's navigation to the wrong
+    //    page. Fixing it cleanly needs group-cumulative footnote indices — deferred.
+    for (auto& block : keepGroupBlocks) {
+      currentTextBlock = std::move(block);
+      wordsExtractedInBlock = 0;
+      makePages();
+    }
+    keepGroupBlocks.clear();
+  }
+
+  // Restore a fresh, empty in-flight block so subsequent parsing has a valid target.
+  BlockStyle resetStyle;
+  resetStyle.alignment = (paragraphAlignment == static_cast<uint8_t>(CssTextAlign::None))
+                             ? CssTextAlign::Justify
+                             : static_cast<CssTextAlign>(paragraphAlignment);
+  currentTextBlock.reset(new ParsedText(extraParagraphSpacing, hyphenationEnabled, focusReadingEnabled, resetStyle));
+  wordsExtractedInBlock = 0;
 }

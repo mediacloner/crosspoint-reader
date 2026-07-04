@@ -259,6 +259,10 @@ class CrossPointSettings {
   uint8_t embeddedStyle = 1;
   // Focus Reading - emphasizes the first part of words with bold
   uint8_t focusReadingEnabled = 0;
+  // Bilingual (Tandem) reading mode: keep each EN/ES pair (an element with class "keeptogether")
+  // whole on a page — pushing it to the next page and leaving blank space rather than splitting it
+  // — and dim the translated run (class "es-tandem") to grey. (1 = enabled, 0 = disabled)
+  uint8_t bilingualMode = 0;
   // SD card font family name (empty = use built-in fontFamily)
   char sdFontFamilyName[32] = "";
   // Show hidden files/directories (starting with '.') in the file browser (0 = hidden, 1 = show)

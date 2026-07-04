@@ -31,6 +31,7 @@ class ChapterHtmlSlimParser {
   int skipUntilDepth = INT_MAX;
   int boldUntilDepth = INT_MAX;
   int italicUntilDepth = INT_MAX;
+  int dimUntilDepth = INT_MAX;  // bilingual mode: depth from which the translated run is dimmed (grey)
   // buffer for building up words from characters, will auto break if longer than this
   // leave one char at end for null pointer
   char partWordBuffer[MAX_WORD_SIZE + 1] = {};
@@ -47,6 +48,7 @@ class ChapterHtmlSlimParser {
   uint16_t viewportHeight;
   bool hyphenationEnabled;
   bool focusReadingEnabled;
+  bool bilingualMode;  // keep EN/ES pairs together on a page + dim the translated run
   const CssParser* cssParser;
   bool embeddedStyle;
   uint8_t imageRendering;
@@ -96,8 +98,16 @@ class ChapterHtmlSlimParser {
   std::vector<std::pair<int, FootnoteEntry>> pendingFootnotes;  // <wordIndex, entry>
   int wordsExtractedInBlock = 0;
 
+  // Bilingual keep-together: while inside a wrapper carrying the "keeptogether" class, finished
+  // blocks are buffered here instead of being paginated immediately, so the whole EN/ES pair can
+  // be measured and, if it does not fit the remaining page, pushed whole to the next page.
+  bool inKeepGroup = false;
+  int keepGroupDepth = -1;
+  std::vector<std::unique_ptr<ParsedText>> keepGroupBlocks;
+
   void updateEffectiveInlineStyle();
   void startNewTextBlock(const BlockStyle& blockStyle);
+  void flushKeepGroup();
   void flushPendingAnchor();
   void flushPartWordBuffer();
   void makePages();
@@ -117,7 +127,7 @@ class ChapterHtmlSlimParser {
                                  const int fontId, const float lineCompression, const bool extraParagraphSpacing,
                                  const uint8_t paragraphAlignment, const uint16_t viewportWidth,
                                  const uint16_t viewportHeight, const bool hyphenationEnabled,
-                                 const bool focusReadingEnabled,
+                                 const bool focusReadingEnabled, const bool bilingualMode,
                                  const std::function<void(std::unique_ptr<Page>, uint16_t, uint16_t)>& completePageFn,
                                  const bool embeddedStyle, const std::string& contentBase,
                                  const std::string& imageBasePath, const uint8_t imageRendering = 0,
@@ -135,6 +145,7 @@ class ChapterHtmlSlimParser {
         viewportHeight(viewportHeight),
         hyphenationEnabled(hyphenationEnabled),
         focusReadingEnabled(focusReadingEnabled),
+        bilingualMode(bilingualMode),
         completePageFn(completePageFn),
         popupFn(popupFn),
         cssParser(cssParser),

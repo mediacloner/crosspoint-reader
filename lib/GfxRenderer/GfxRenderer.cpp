@@ -224,6 +224,10 @@ static void renderCharImpl(const GfxRenderer& renderer, GfxRenderer::RenderMode 
 
   const EpdFontData* fontData = fontFamily.getData(style);
   const bool is2Bit = fontData->is2Bit;
+  // DIM (bilingual translated run): ordered-dither the glyph so it reads as grey in the 1-bit
+  // BW pass. Checkerboard drop keeps small body text legible while clearly de-emphasised. Only
+  // applied in the BW render mode; the grayscale (anti-aliasing) passes render DIM as normal.
+  const bool dim = (style & EpdFontFamily::DIM) != 0;
   const uint8_t width = glyph->width;
   const uint8_t height = glyph->height;
   const int left = glyph->left;
@@ -282,8 +286,10 @@ static void renderCharImpl(const GfxRenderer& renderer, GfxRenderer::RenderMode 
           const uint8_t bmpVal = 3 - ((byte >> bit_index) & 0x3);
 
           if (renderMode == GfxRenderer::BW && bmpVal < 3) {
-            // Black (also paints over the grays in BW mode)
-            renderer.drawPixel(screenX, screenY, pixelState);
+            // Black (also paints over the grays in BW mode). DIM runs are checkerboard-dithered.
+            if (!dim || ((screenX + screenY) & 1) == 0) {
+              renderer.drawPixel(screenX, screenY, pixelState);
+            }
           } else if (renderMode == GfxRenderer::GRAYSCALE_MSB && (bmpVal == 1 || bmpVal == 2)) {
             // Light gray (also mark the MSB if it's going to be a dark gray too)
             // Dedicated X3 gray LUTs now provide proper 4-level gray on both devices
@@ -313,7 +319,10 @@ static void renderCharImpl(const GfxRenderer& renderer, GfxRenderer::RenderMode 
           const uint8_t bit_index = 7 - (pixelPosition & 7);
 
           if ((byte >> bit_index) & 1) {
-            renderer.drawPixel(screenX, screenY, pixelState);
+            // DIM runs are checkerboard-dithered so the 1-bit glyph reads as grey.
+            if (!dim || ((screenX + screenY) & 1) == 0) {
+              renderer.drawPixel(screenX, screenY, pixelState);
+            }
           }
         }
       }
